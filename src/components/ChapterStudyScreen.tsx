@@ -233,7 +233,7 @@ export function ChapterStudyScreen({
             ) : chapterQuestions.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center space-y-2">
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  No questions are imported for this chapter yet. Go to the Question Bank tab to import questions.
+                  No published questions are available for this chapter yet. Check the Question Bank tab to practice published MCQs.
                 </p>
               </div>
             ) : (

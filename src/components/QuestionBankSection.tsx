@@ -1,30 +1,23 @@
-import { ChangeEvent, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   ChevronRight,
-  FileSpreadsheet,
   HelpCircle,
   History,
   Loader2,
   Play,
   RefreshCcw,
-  Search,
-  UploadCloud,
   XCircle,
 } from 'lucide-react';
 import {
-  importQuestionsToSupabase,
   loadNeetQuestions,
   loadUserQuizAttempts,
-  parseCsvText,
   saveQuizAttempt,
-  validateAndParseQuestions,
 } from '../services/questionBankService';
 import type { NeetSubject } from '../types/community';
 import type {
   NeetQuestionItem,
-  QuestionValidationResult,
   QuizAttemptRecord,
 } from '../types/questionBank';
 import { ScreenHeader } from './ScreenHeader';
@@ -42,7 +35,7 @@ export function QuestionBankSection({
   onBack,
   onOpenSettings,
 }: QuestionBankSectionProps) {
-  const [subTab, setSubTab] = useState<'quiz' | 'import' | 'history'>('quiz');
+  const [subTab, setSubTab] = useState<'quiz' | 'history'>('quiz');
 
   // Question Bank State
   const [questions, setQuestions] = useState<NeetQuestionItem[]>([]);
@@ -57,13 +50,6 @@ export function QuestionBankSection({
   const [selectedOptions, setSelectedOptions] = useState<Record<string, number>>({});
   const [quizFinished, setQuizFinished] = useState(false);
   const [savingAttempt, setSavingAttempt] = useState(false);
-
-  // Import State
-  const [previewQuestions, setPreviewQuestions] = useState<NeetQuestionItem[]>([]);
-  const [validationResults, setValidationResults] = useState<QuestionValidationResult[]>([]);
-  const [importing, setImporting] = useState(false);
-  const [importMessage, setImportMessage] = useState<string | null>(null);
-  const [importedTestFile, setImportedTestFile] = useState(false);
 
   // History State
   const [attempts, setAttempts] = useState<QuizAttemptRecord[]>([]);
@@ -108,94 +94,6 @@ export function QuestionBankSection({
       void fetchHistory();
     }
   }, [subTab, authUserId]);
-
-  const handleImportTestCsv = async () => {
-    try {
-      setImporting(true);
-      setImportMessage(null);
-      let res = await fetch('/assets/aistudio/animal_tissues_mcqs_c98f60fc.csv');
-      if (!res.ok) {
-        res = await fetch('/public/assets/aistudio/animal_tissues_mcqs_c98f60fc.csv');
-      }
-      if (!res.ok) {
-        throw new Error('Could not load test CSV file from public assets.');
-      }
-      const text = await res.text();
-      const rawRows = parseCsvText(text);
-      const { validQuestions, validationResults: results } = validateAndParseQuestions(
-        rawRows,
-        'Biology',
-        'Animal Tissues'
-      );
-      setPreviewQuestions(validQuestions);
-      setValidationResults(results);
-      setImporting(false);
-      setImportedTestFile(true);
-    } catch (err) {
-      setImporting(false);
-      setImportMessage(err instanceof Error ? err.message : 'Failed to import test CSV file.');
-    }
-  };
-
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = event.target?.result;
-      if (typeof text !== 'string') return;
-      try {
-        let rawRows: Array<Record<string, string>> = [];
-        if (file.name.endsWith('.json')) {
-          const parsed = JSON.parse(text) as Array<Record<string, string>>;
-          rawRows = Array.isArray(parsed) ? parsed : [];
-        } else {
-          rawRows = parseCsvText(text);
-        }
-        const { validQuestions, validationResults: results } = validateAndParseQuestions(rawRows);
-        setPreviewQuestions(validQuestions);
-        setValidationResults(results);
-        setImportMessage(null);
-      } catch {
-        setImportMessage('Failed to parse file. Ensure it is a valid CSV or JSON file.');
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  const handleSavePreviewToSupabase = async () => {
-    if (!authUserId) {
-      setImportMessage('Please sign in to save questions to Supabase.');
-      return;
-    }
-    if (previewQuestions.length === 0) {
-      setImportMessage('No valid questions to save.');
-      return;
-    }
-
-    setImporting(true);
-    setImportMessage(null);
-    const res = await importQuestionsToSupabase(authUserId, previewQuestions);
-    setImporting(false);
-
-    if (!res.ok) {
-      if (res.schemaPending) {
-        setSchemaPending(true);
-        setImportMessage(res.error ?? 'Database migration required.');
-      } else {
-        setImportMessage(res.error ?? 'Failed to save questions.');
-      }
-      return;
-    }
-
-    setImportMessage(`Successfully imported ${res.data ?? previewQuestions.length} questions to Supabase!`);
-    setPreviewQuestions([]);
-    setValidationResults([]);
-    void fetchQuestions();
-    setSubTab('quiz');
-  };
 
   const startQuiz = (customSet?: NeetQuestionItem[]) => {
     const pool = customSet && customSet.length > 0 ? customSet : questions;
@@ -254,7 +152,7 @@ export function QuestionBankSection({
     <div className="flex-1 flex flex-col min-h-0">
       <ScreenHeader
         title="NEET Question Bank & Quiz"
-        subtitle="Interactive practice tests & CSV question imports"
+        subtitle="Interactive practice tests & chapter-wise MCQs"
         showBack={showBack}
         onBack={onBack}
         onOpenSettings={onOpenSettings}
@@ -271,18 +169,6 @@ export function QuestionBankSection({
             >
               <HelpCircle className="w-3.5 h-3.5" />
               <span>Quiz Practice</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('import')}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                subTab === 'import'
-                  ? 'breakloop-gradient-bg text-white shadow-sm'
-                  : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111726] text-slate-700 dark:text-slate-200 hover:border-indigo-300'
-              }`}
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>Import Center</span>
             </button>
             <button
               type="button"
@@ -366,18 +252,10 @@ export function QuestionBankSection({
                   </div>
 
                   {questions.length === 0 && !loadingQuestions && (
-                    <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center space-y-3">
+                    <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center space-y-2">
                       <p className="text-sm text-slate-600 dark:text-slate-400">
-                        No questions found in Supabase yet. Import the test file to get started instantly!
+                        No published questions available for this subject filter yet. Try selecting All Subjects or check back soon.
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => setSubTab('import')}
-                        className="min-h-[40px] px-4 py-2 rounded-xl breakloop-gradient-bg text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <UploadCloud className="w-3.5 h-3.5" />
-                        <span>Go to Import Center &amp; Load 10 Test MCQs</span>
-                      </button>
                     </div>
                   )}
 
@@ -560,109 +438,7 @@ export function QuestionBankSection({
             </div>
           )}
 
-          {/* SUB-TAB 2: QUESTION IMPORT CENTER */}
-          {subTab === 'import' && (
-            <div className="rounded-3xl bg-white dark:bg-[#111726] border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 space-y-6">
-              <div>
-                <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-950 dark:text-white">
-                  Question File Import Center
-                </h2>
-                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  Import CSV, Excel, or JSON files. Validate structure and save structured questions to Supabase.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={importing}
-                  onClick={() => void handleImportTestCsv()}
-                  className="min-h-[44px] px-5 py-2.5 rounded-2xl breakloop-gradient-bg text-white text-sm font-semibold inline-flex items-center gap-2 shadow-sm hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-50"
-                >
-                  {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
-                  <span>Import Test File (10 Animal Tissues MCQs)</span>
-                </button>
-
-                <label className="min-h-[44px] px-5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] text-sm font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 hover:border-indigo-300 transition-colors cursor-pointer">
-                  <UploadCloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                  <span>Upload Custom CSV / JSON</span>
-                  <input
-                    type="file"
-                    accept=".csv,.json"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              {importMessage && (
-                <div
-                  role="status"
-                  className={`rounded-2xl p-4 text-xs font-medium ${
-                    importMessage.includes('Successfully')
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                      : 'bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                  }`}
-                >
-                  {importMessage}
-                </div>
-              )}
-
-              {previewQuestions.length > 0 && (
-                <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800/80">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-semibold text-slate-950 dark:text-white">
-                      Validation Preview: <span className="text-emerald-600 dark:text-emerald-400">{previewQuestions.length} valid questions ready</span>
-                    </p>
-                    <button
-                      type="button"
-                      disabled={importing}
-                      onClick={() => void handleSavePreviewToSupabase()}
-                      className="min-h-[42px] px-5 py-2 rounded-2xl breakloop-gradient-bg text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm hover:opacity-95 cursor-pointer disabled:opacity-50"
-                    >
-                      {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      <span>Save {previewQuestions.length} Questions to Supabase</span>
-                    </button>
-                  </div>
-
-                  <div className="max-h-72 overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {previewQuestions.map((q, idx) => (
-                      <div key={idx} className="p-3.5 space-y-1 text-xs">
-                        <div className="flex items-center justify-between text-slate-400">
-                          <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                            {q.code || `Q${idx + 1}`} · {q.subject} ({q.chapter})
-                          </span>
-                          <span>Correct: Option {q.correctOption}</span>
-                        </div>
-                        <p className="font-medium text-slate-900 dark:text-white">
-                          {q.questionText}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {validationResults.length > 0 && validationResults.some((r) => !r.valid) && (
-                <div className="space-y-2 pt-2">
-                  <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-                    Validation Warnings / Errors:
-                  </p>
-                  <div className="max-h-40 overflow-y-auto rounded-xl bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 p-3 space-y-1 text-[11px] text-rose-800 dark:text-rose-200">
-                    {validationResults
-                      .filter((r) => !r.valid)
-                      .map((r, idx) => (
-                        <p key={idx}>
-                          Row {r.rowNumber}: {r.error}
-                        </p>
-                      ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SUB-TAB 3: QUIZ ATTEMPT HISTORY */}
+          {/* SUB-TAB 2: QUIZ ATTEMPT HISTORY */}
           {subTab === 'history' && (
             <div className="rounded-3xl bg-white dark:bg-[#111726] border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 space-y-6">
               <div>

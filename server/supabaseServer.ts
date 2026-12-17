@@ -20,6 +20,7 @@ export interface VerifiedServerSession {
   status?: number;
   message?: string;
   userId?: string;
+  userAppMetadata?: Record<string, unknown>;
   userClient?: SupabaseClient;
   adminClient?: SupabaseClient | null;
 }
@@ -84,6 +85,7 @@ export async function verifySupabaseAuthHeader(
     return {
       ok: true,
       userId: data.user.id,
+      userAppMetadata: (data.user.app_metadata ?? {}) as Record<string, unknown>,
       userClient,
       adminClient,
     };

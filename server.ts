@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -281,6 +282,120 @@ async function startServer() {
     }
 
     res.json({ ok: true, subscriptionState: nextSub });
+  });
+
+  // Admin-only server workflow for importing/updating shared NEET questions.
+  // Students receive 401/403 and are also blocked at the Supabase RLS layer.
+  app.post('/api/admin/questions/import', async (req, res) => {
+    const auth = await verifySupabaseAuthHeader(req.headers.authorization);
+    if (!auth.ok || !auth.userId) {
+      res.status(auth.status ?? 401).json({
+        ok: false,
+        message: auth.message ?? 'Authentication required.',
+      });
+      return;
+    }
+
+    const adminIds = (process.env.ADMIN_USER_IDS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const hasAdminRole = auth.userAppMetadata?.role === 'admin';
+    const isAllowlistedAdmin = adminIds.includes(auth.userId);
+
+    const configuredSecret = (process.env.ADMIN_IMPORT_SECRET ?? '').trim();
+    const providedSecretHeader = req.headers['x-admin-secret'];
+    const providedSecret = typeof providedSecretHeader === 'string' ? providedSecretHeader.trim() : '';
+    const hasValidSecret =
+      configuredSecret.length > 0 &&
+      providedSecret.length === configuredSecret.length &&
+      timingSafeEqual(Buffer.from(providedSecret), Buffer.from(configuredSecret));
+
+    if (!hasAdminRole && !isAllowlistedAdmin && !hasValidSecret) {
+      res.status(403).json({
+        ok: false,
+        message: 'Forbidden: Only authorized BreakLoop administrators can import questions.',
+      });
+      return;
+    }
+
+    if (!auth.adminClient) {
+      res.status(503).json({
+        ok: false,
+        message: 'Server SUPABASE_SERVICE_ROLE_KEY is required for admin question management.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown> | null;
+    const rawQuestions = Array.isArray(body?.questions) ? body.questions : null;
+    if (!rawQuestions || rawQuestions.length === 0 || rawQuestions.length > 200) {
+      res.status(400).json({
+        ok: false,
+        message: 'Provide a non-empty questions array (max 200 per request).',
+      });
+      return;
+    }
+
+    const validSubjects = new Set(['Physics', 'Chemistry', 'Biology', 'Strategy']);
+    const validDifficulties = new Set(['Easy', 'Medium', 'Hard']);
+    const rows: Array<Record<string, unknown>> = [];
+
+    for (let i = 0; i < rawQuestions.length; i += 1) {
+      const q = rawQuestions[i] as Record<string, unknown>;
+      const questionText = typeof q?.questionText === 'string' ? q.questionText.trim() : '';
+      const subject = typeof q?.subject === 'string' ? q.subject.trim() : '';
+      const chapter = typeof q?.chapter === 'string' ? q.chapter.trim() : '';
+      const difficulty = typeof q?.difficulty === 'string' ? q.difficulty.trim() : 'Medium';
+      const options = Array.isArray(q?.options)
+        ? q.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+        : [];
+      const correctOption = Number(q?.correctOption);
+      const correctAnswer = typeof q?.correctAnswer === 'string' ? q.correctAnswer.trim() : '';
+      const explanation = typeof q?.explanation === 'string' ? q.explanation.trim() : '';
+      const code = typeof q?.code === 'string' && q.code.trim() ? q.code.trim() : null;
+
+      if (
+        !questionText ||
+        !validSubjects.has(subject) ||
+        !chapter ||
+        options.length !== 4 ||
+        !Number.isInteger(correctOption) ||
+        correctOption < 1 ||
+        correctOption > 4
+      ) {
+        res.status(400).json({
+          ok: false,
+          message: `Invalid question payload at index ${i}.`,
+        });
+        return;
+      }
+
+      rows.push({
+        code,
+        subject,
+        chapter,
+        difficulty: validDifficulties.has(difficulty) ? difficulty : 'Medium',
+        question_text: questionText,
+        options,
+        correct_option: correctOption,
+        correct_answer: correctAnswer || options[correctOption - 1],
+        explanation,
+        is_published: typeof q?.isPublished === 'boolean' ? q.isPublished : true,
+        created_by: auth.userId,
+      });
+    }
+
+    const { error } = await auth.adminClient
+      .from('neet_questions')
+      .upsert(rows, { onConflict: 'code', ignoreDuplicates: false });
+
+    if (error) {
+      res.status(503).json({ ok: false, message: error.message });
+      return;
+    }
+
+    res.json({ ok: true, importedCount: rows.length });
   });
 
   const isProd = process.env.NODE_ENV === 'production';

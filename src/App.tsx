@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import {
   BarChart3,
@@ -12,23 +12,77 @@ import {
   Trophy,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { AiStudyPlannerSection } from './components/AiStudyPlannerSection';
 import { AnonAvatar } from './components/AnonAvatar';
 import { SignInPage, SignUpPage } from './components/AuthPages';
 import { BreakLoopWordmark } from './components/BreakLoopLogo';
-import { ChapterStudyScreen } from './components/ChapterStudyScreen';
-import { CommunitySection } from './components/CommunitySection';
-import { CommunityThreadScreen } from './components/CommunityThreadScreen';
-import { FlashcardsSection } from './components/FlashcardsSection';
-import { FlashcardStudyScreen } from './components/FlashcardStudyScreen';
 import { HomeDashboard } from './components/HomeDashboard';
-import { LeaderboardRulesScreen } from './components/LeaderboardRulesScreen';
-import { LeaderboardSection } from './components/LeaderboardSection';
-import { ProgressSection } from './components/ProgressSection';
-import { QuestionBankSection } from './components/QuestionBankSection';
-import { SettingsHub, SettingsSubsection } from './components/SettingsHub';
-import { StudySection } from './components/StudySection';
-import { WelcomeSheet } from './components/WelcomeSheet';
+import type { SettingsSubsection } from './components/SettingsHub';
+
+const AiStudyPlannerSection = lazy(() =>
+  import('./components/AiStudyPlannerSection').then((m) => ({
+    default: m.AiStudyPlannerSection,
+  }))
+);
+const ChapterStudyScreen = lazy(() =>
+  import('./components/ChapterStudyScreen').then((m) => ({
+    default: m.ChapterStudyScreen,
+  }))
+);
+const CommunitySection = lazy(() =>
+  import('./components/CommunitySection').then((m) => ({
+    default: m.CommunitySection,
+  }))
+);
+const CommunityThreadScreen = lazy(() =>
+  import('./components/CommunityThreadScreen').then((m) => ({
+    default: m.CommunityThreadScreen,
+  }))
+);
+const FlashcardsSection = lazy(() =>
+  import('./components/FlashcardsSection').then((m) => ({
+    default: m.FlashcardsSection,
+  }))
+);
+const FlashcardStudyScreen = lazy(() =>
+  import('./components/FlashcardStudyScreen').then((m) => ({
+    default: m.FlashcardStudyScreen,
+  }))
+);
+const LeaderboardRulesScreen = lazy(() =>
+  import('./components/LeaderboardRulesScreen').then((m) => ({
+    default: m.LeaderboardRulesScreen,
+  }))
+);
+const LeaderboardSection = lazy(() =>
+  import('./components/LeaderboardSection').then((m) => ({
+    default: m.LeaderboardSection,
+  }))
+);
+const ProgressSection = lazy(() =>
+  import('./components/ProgressSection').then((m) => ({
+    default: m.ProgressSection,
+  }))
+);
+const QuestionBankSection = lazy(() =>
+  import('./components/QuestionBankSection').then((m) => ({
+    default: m.QuestionBankSection,
+  }))
+);
+const SettingsHub = lazy(() =>
+  import('./components/SettingsHub').then((m) => ({
+    default: m.SettingsHub,
+  }))
+);
+const StudySection = lazy(() =>
+  import('./components/StudySection').then((m) => ({
+    default: m.StudySection,
+  }))
+);
+const WelcomeSheet = lazy(() =>
+  import('./components/WelcomeSheet').then((m) => ({
+    default: m.WelcomeSheet,
+  }))
+);
 import {
   EMPTY_COMPETITION_PROGRESS,
   EMPTY_REWARD_CLAIMS,
@@ -1304,6 +1358,13 @@ export default function App() {
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="flex-1 flex flex-col min-h-0"
           >
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-500 dark:text-slate-400">
+                  Loading view...
+                </div>
+              }
+            >
             {currentScreen.name === 'home' && (
               <HomeDashboard
                 profile={profile}
@@ -1519,6 +1580,7 @@ export default function App() {
                 onManualSync={handleManualCloudSync}
               />
             )}
+            </Suspense>
           </motion.div>
         </AnimatePresence>
       </div>
@@ -1556,7 +1618,9 @@ export default function App() {
         })}
       </nav>
 
-      <WelcomeSheet open={welcomeOpen} onClose={() => setWelcomeOpen(false)} />
+      <Suspense fallback={null}>
+        <WelcomeSheet open={welcomeOpen} onClose={() => setWelcomeOpen(false)} />
+      </Suspense>
     </div>
   );
 }

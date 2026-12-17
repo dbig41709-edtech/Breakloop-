@@ -1,0 +1,8 @@
+{
+  "name": "BreakLoop",
+  "description": "A student-focused EdTech mobile app designed to break passive study loops and turn effort into clear momentum.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

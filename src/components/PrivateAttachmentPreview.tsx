@@ -6,6 +6,7 @@ import {
   isImageAttachment,
 } from '../services/supabaseStorage';
 import type { StoredAttachment } from '../types/storage';
+import { isSafeHttpUrl } from '../utils/sanitize';
 
 interface PrivateAttachmentItemProps {
   attachment: StoredAttachment;
@@ -32,7 +33,7 @@ function PrivateAttachmentItem({
     setError(null);
     getSignedFileUrl(attachment.path).then((res) => {
       if (!active) return;
-      if (res.ok && res.url) {
+      if (res.ok && res.url && isSafeHttpUrl(res.url)) {
         setSignedUrl(res.url);
       } else {
         setSignedUrl(null);

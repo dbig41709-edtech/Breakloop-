@@ -21,6 +21,7 @@ import {
 import type { StudyNoteItem } from '../types/appState';
 import { NeetSubject } from '../types/community';
 import type { StoredAttachment } from '../types/storage';
+import { sanitizePlainText } from '../utils/sanitize';
 import { PrivateAttachmentList } from './PrivateAttachmentPreview';
 import { ScreenHeader } from './ScreenHeader';
 
@@ -141,6 +142,7 @@ export function StudySection({
     const targetChapter = NEET_CHAPTERS.find((c) => c.id === selectedChapterId);
 
     if (authUserId) {
+      const cleanNote = sanitizePlainText(sessionNote, 500, true);
       await recordStudySession(authUserId, {
         subject,
         chapterId: targetChapter?.id,
@@ -149,7 +151,7 @@ export function StudySection({
         startedAt: startIso,
         endedAt: nowIso,
         sessionType: 'focus',
-        notes: sessionNote.trim() || undefined,
+        notes: cleanNote || undefined,
       });
     }
 
@@ -218,7 +220,7 @@ export function StudySection({
 
   const handleSaveStudyNote = async () => {
     if (!onCreateStudyNote || noteSaving || noteUploading) return;
-    const trimmed = sessionNote.trim();
+    const trimmed = sanitizePlainText(sessionNote, 500, true);
     if (!trimmed && noteAttachments.length === 0) {
       setNoteError('Enter a study note or attach a file before saving.');
       return;

@@ -53,6 +53,7 @@ import {
   StudentSubscriptionState,
 } from '../types/leaderboard';
 import type { StoredAttachment } from '../types/storage';
+import { safeParseStoredArray, sanitizePlainText, validateSignupPassword } from '../utils/sanitize';
 import { AnonAvatar } from './AnonAvatar';
 import { BreakLoopMark } from './BreakLoopLogo';
 import { LeaderboardRulesContent } from './LeaderboardRulesContent';
@@ -187,8 +188,10 @@ export function SettingsHub({
   const [supportMessage, setSupportMessage] = useState('');
   const [supportHistory, setSupportHistory] = useState<SupportSubmission[]>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_SUPPORT_KEY);
-      if (saved) return JSON.parse(saved) as SupportSubmission[];
+      const parsed = safeParseStoredArray<SupportSubmission>(
+        localStorage.getItem(STORAGE_SUPPORT_KEY)
+      );
+      if (parsed) return parsed;
     } catch {
       // Ignore storage read errors
     }
@@ -220,13 +223,19 @@ export function SettingsHub({
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const cleanEmail = authEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    const cleanEmail = sanitizePlainText(authEmail, 254).toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setAuthNotice({ tone: 'error', text: 'Please enter a valid email address.' });
       return;
     }
-    if (authPassword.length < 6) {
-      setAuthNotice({ tone: 'error', text: 'Password must be at least 6 characters.' });
+    if (authMode === 'signup') {
+      const pwIssue = validateSignupPassword(authPassword);
+      if (pwIssue) {
+        setAuthNotice({ tone: 'error', text: pwIssue });
+        return;
+      }
+    } else if (!authPassword) {
+      setAuthNotice({ tone: 'error', text: 'Please enter your password.' });
       return;
     }
 
@@ -313,6 +322,15 @@ export function SettingsHub({
 
   const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
+    const cleanName = sanitizePlainText(profile.name, 50) || 'Student';
+    const cleanNickname = sanitizePlainText(profile.nickname, 32) || 'FocusedLearner';
+    if (cleanName !== profile.name || cleanNickname !== profile.nickname) {
+      onUpdateProfile({
+        ...profile,
+        name: cleanName,
+        nickname: cleanNickname,
+      });
+    }
     setProfileSaved(true);
     window.setTimeout(() => setProfileSaved(false), 1800);
   };
@@ -498,15 +516,17 @@ export function SettingsHub({
 
   const handleSupportSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!supportMessage.trim() || supportSaving || supportUploading) return;
+    const cleanMessage = sanitizePlainText(supportMessage, 500, true);
+    if (!cleanMessage || supportSaving || supportUploading) return;
+    const cleanSubject = sanitizePlainText(supportSubject, 80);
     const submissionId = draftSupportIdRef.current;
     const item: SupportSubmission = {
       id: submissionId,
       type: supportTab,
       subject:
-        supportSubject.trim() ||
+        cleanSubject ||
         (supportTab === 'problem' ? 'App Issue' : 'Product Feedback'),
-      message: supportMessage.trim(),
+      message: cleanMessage,
       attachments: supportPendingAttachments,
       createdAt: Date.now(),
     };
@@ -833,11 +853,16 @@ export function SettingsHub({
                       <input
                         type="password"
                         required
-                        minLength={6}
+                        minLength={authMode === 'signup' ? 8 : 1}
+                        maxLength={128}
                         autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
                         value={authPassword}
                         onChange={(e) => setAuthPassword(e.target.value)}
-                        placeholder="Password (min 6 chars)"
+                        placeholder={
+                          authMode === 'signup'
+                            ? 'Min 8 chars (letters + numbers)'
+                            : 'Enter your password'
+                        }
                         aria-label="Password"
                         className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B0F1A] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/70"
                       />
@@ -961,6 +986,12 @@ export function SettingsHub({
                       maxLength={50}
                       value={profile.name}
                       onChange={(e) => onUpdateProfile({ ...profile, name: e.target.value })}
+                      onBlur={(e) =>
+                        onUpdateProfile({
+                          ...profile,
+                          name: sanitizePlainText(e.target.value, 50) || 'Student',
+                        })
+                      }
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B0F1A] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/70"
                     />
                   </div>
@@ -978,6 +1009,12 @@ export function SettingsHub({
                       maxLength={32}
                       value={profile.nickname}
                       onChange={(e) => onUpdateProfile({ ...profile, nickname: e.target.value })}
+                      onBlur={(e) =>
+                        onUpdateProfile({
+                          ...profile,
+                          nickname: sanitizePlainText(e.target.value, 32) || 'FocusedLearner',
+                        })
+                      }
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B0F1A] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/70"
                     />
                   </div>

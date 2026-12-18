@@ -28,6 +28,7 @@ import {
 } from '../types/community';
 import type { StoredAttachment } from '../types/storage';
 import { formatRelativeTime, validateAnonymousContent } from '../utils/anonymous';
+import { sanitizePlainText } from '../utils/sanitize';
 import { AnonAvatar } from './AnonAvatar';
 import { PrivateAttachmentList } from './PrivateAttachmentPreview';
 import { ScreenHeader } from './ScreenHeader';
@@ -200,23 +201,25 @@ export function CommunitySection({
     if (composerSubmitting || attachmentUploading) return;
     setComposerError(null);
 
-    const titleCheck = validateAnonymousContent(newTitle);
+    const cleanTitle = sanitizePlainText(newTitle, 140);
+    const titleCheck = validateAnonymousContent(cleanTitle);
     if (!titleCheck.ok) {
       setComposerError(titleCheck.reason ?? 'Please check your question title.');
       return;
     }
-    if (newTitle.trim().length < 8) {
+    if (cleanTitle.length < 8) {
       setComposerError('Please enter a descriptive title (at least 8 characters).');
       return;
     }
 
-    const bodyCheck = validateAnonymousContent(newBody);
+    const cleanBody = sanitizePlainText(newBody, 900, true);
+    const bodyCheck = validateAnonymousContent(cleanBody);
     if (!bodyCheck.ok) {
       setComposerError(bodyCheck.reason ?? 'Please check your message details.');
       return;
     }
 
-    const topicText = newTopic.trim() || `${newSubject} General`;
+    const topicText = sanitizePlainText(newTopic, 50) || `${newSubject} General`;
     const topicCheck = validateAnonymousContent(topicText);
     if (!topicCheck.ok) {
       setComposerError(topicCheck.reason ?? 'Please check your chapter/topic name.');
@@ -227,10 +230,10 @@ export function CommunitySection({
     const res = await onCreatePost({
       id: draftPostIdRef.current,
       subject: newSubject,
-      topic: topicText.slice(0, 50),
+      topic: topicText,
       kind: newKind,
-      title: newTitle.trim().slice(0, 140),
-      body: newBody.trim().slice(0, 900),
+      title: cleanTitle,
+      body: cleanBody,
       attachments: pendingAttachments,
     });
     setComposerSubmitting(false);
@@ -261,7 +264,7 @@ export function CommunitySection({
   };
 
   const filteredPosts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = sanitizePlainText(searchQuery, 120).toLowerCase();
     return posts
       .filter((post) => !reportedIds.includes(post.id))
       .filter((post) => subjectFilter === 'All' || post.subject === subjectFilter)

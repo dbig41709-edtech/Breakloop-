@@ -2,6 +2,7 @@ import { FormEvent, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { ArrowRight, CheckCircle2, Lock, Mail } from 'lucide-react';
 import { supabase } from '../supabaseClient.js';
+import { sanitizePlainText, validateSignupPassword } from '../utils/sanitize';
 import { BreakLoopWordmark } from './BreakLoopLogo';
 
 interface AuthPageProps {
@@ -20,8 +21,8 @@ export function SignInPage({ onSwitchMode, onAuthenticated }: AuthPageProps) {
     e.preventDefault();
     if (submittingRef.current) return;
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    const cleanEmail = sanitizePlainText(email, 254).toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setErrorMsg('Please enter a valid email address.');
       return;
     }
@@ -168,13 +169,14 @@ export function SignUpPage({ onSwitchMode, onAuthenticated }: AuthPageProps) {
     e.preventDefault();
     if (submittingRef.current) return;
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    const cleanEmail = sanitizePlainText(email, 254).toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setErrorMsg('Please enter a valid email address.');
       return;
     }
-    if (password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    const passwordIssue = validateSignupPassword(password);
+    if (passwordIssue) {
+      setErrorMsg(passwordIssue);
       return;
     }
 
@@ -296,11 +298,12 @@ export function SignUpPage({ onSwitchMode, onAuthenticated }: AuthPageProps) {
                   id="signup-password"
                   type="password"
                   required
-                  minLength={6}
+                  minLength={8}
+                  maxLength={128}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
+                  placeholder="Min 8 chars (letters + numbers)"
                   className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B0F1A] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/70"
                 />
               </div>

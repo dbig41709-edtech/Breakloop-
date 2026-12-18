@@ -17,6 +17,7 @@ import {
 import { AnonIdentity, CommunityPost } from '../types/community';
 import type { StoredAttachment } from '../types/storage';
 import { formatRelativeTime } from '../utils/anonymous';
+import { sanitizePlainText } from '../utils/sanitize';
 import { AnonAvatar } from './AnonAvatar';
 import { PrivateAttachmentList } from './PrivateAttachmentPreview';
 import { ScreenHeader } from './ScreenHeader';
@@ -141,8 +142,9 @@ export function CommunityThreadScreen({
   const handleFormSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (replySubmitting || replyUploading) return;
+    const cleanReply = sanitizePlainText(replyText, 600, true);
     setReplySubmitting(true);
-    const res = await onSubmitReply(post.id, replyText, replyAttachments);
+    const res = await onSubmitReply(post.id, cleanReply, replyAttachments);
     setReplySubmitting(false);
     if (res) {
       setReplyError(res.error);

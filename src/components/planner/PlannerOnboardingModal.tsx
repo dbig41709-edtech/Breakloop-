@@ -6,6 +6,7 @@ import type {
   PlannerSubject,
   StudyPreferenceMode,
 } from '../../types/planner';
+import { sanitizePlainText } from '../../utils/sanitize';
 
 interface PlannerOnboardingModalProps {
   initialSetup: PlannerSetupProfile;
@@ -55,7 +56,14 @@ export function PlannerOnboardingModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    onSave({ ...form, onboardingCompleted: true }, isFirstRun);
+    onSave(
+      {
+        ...form,
+        coachingTiming: sanitizePlainText(form.coachingTiming, 80),
+        onboardingCompleted: true,
+      },
+      isFirstRun
+    );
   };
 
   return (

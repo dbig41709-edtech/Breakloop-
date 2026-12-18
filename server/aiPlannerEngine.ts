@@ -12,6 +12,31 @@ import {
   invokePlannerGemini,
   resolveGeminiConfig,
 } from './geminiService.ts';
+import { sanitizeServerText } from './securityMiddleware.ts';
+
+function sanitizeContextValue(value: unknown, depth = 0): unknown {
+  if (depth > 5) return null;
+  if (typeof value === 'string') {
+    return sanitizeServerText(value, 600, true);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 60).map((item) => sanitizeContextValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
+      const cleanKey = sanitizeServerText(k, 64);
+      if (cleanKey) {
+        out[cleanKey] = sanitizeContextValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
 
 export const MONTHLY_BUDGET_INR = 5.0;
 export const PRIORITY_RESERVE_INR = 1.25;
@@ -272,15 +297,18 @@ export async function runAiPlannerAction(input: {
   const cfg = resolveGeminiConfig();
   const readClient = adminClient ?? userClient;
 
+  const sanitizedContext = sanitizeContextValue(compactContext) as Record<string, unknown>;
+
   const dbBefore = await getUsageSummaryFromSupabase(readClient, userId, monthKey);
   if (!dbBefore.ok) {
+    console.error('[aiPlannerEngine] usage lookup failed:', dbBefore.error ?? 'unknown');
     return {
       ok: false,
       status: 503,
       model: cfg.model,
       usage: dbBefore.usage,
       errorCode: 'DATABASE_ERROR',
-      message: `Unable to verify AI usage ledger in Supabase: ${dbBefore.error ?? 'Unknown database error'}`,
+      message: 'Unable to verify AI usage ledger right now. Please try again shortly.',
     };
   }
 
@@ -303,7 +331,7 @@ export async function runAiPlannerAction(input: {
     monthKey,
     cfg.model,
     actionType,
-    compactContext
+    sanitizedContext
   );
 
   // Return cached response if identical context was already generated
@@ -374,7 +402,7 @@ export async function runAiPlannerAction(input: {
         apiKey: cfg.apiKey,
         model: cfg.model,
         actionType,
-        compactContext,
+        compactContext: sanitizedContext,
       });
 
       if (!outcome.ok) {
@@ -419,11 +447,12 @@ export async function runAiPlannerAction(input: {
           });
 
         if (insertError) {
+          console.error('[aiPlannerEngine] usage insert failed:', insertError.code ?? 'unknown');
           usageRecordSaved = false;
           usageRecordWarning =
             insertError.code === '42501'
               ? 'Run the AI usage RLS INSERT SQL migration (or configure SUPABASE_SERVICE_ROLE_KEY) to log new rows to public.ai_usage_records.'
-              : `Could not insert usage row into public.ai_usage_records: ${insertError.message}`;
+              : 'Could not record usage entry in the database.';
         } else if (adminClient) {
           await adminClient.from('ai_monthly_budgets').upsert(
             {

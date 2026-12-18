@@ -29,6 +29,7 @@ import type {
   TaskPriority,
 } from '../../types/planner';
 import type { StoredAttachment } from '../../types/storage';
+import { sanitizePlainText } from '../../utils/sanitize';
 import { PrivateAttachmentList } from '../PrivateAttachmentPreview';
 
 interface PlannerWeeklyViewProps {
@@ -259,7 +260,8 @@ export function PlannerWeeklyView({
 
   const handleTaskSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!taskTitle.trim() || taskUploading || taskSaving) return;
+    const cleanTitle = sanitizePlainText(taskTitle, 120);
+    if (!cleanTitle || taskUploading || taskSaving) return;
     const existing = editingTaskId
       ? state.tasks.find((t) => t.id === editingTaskId)
       : undefined;
@@ -272,7 +274,7 @@ export function PlannerWeeklyView({
     const err = await onSaveTask(
       {
         id: existing?.id ?? draftTaskIdRef.current,
-        title: taskTitle.trim().slice(0, 120),
+        title: cleanTitle,
         subject: taskSubject,
         category: taskCategory,
         date: taskDate,

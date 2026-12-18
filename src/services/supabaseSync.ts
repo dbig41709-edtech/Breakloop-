@@ -1234,6 +1234,44 @@ export async function upsertRewardsState(
   }
 }
 
+export async function syncReportedPostsState(
+  userId: string,
+  reportedPostIds: string[]
+): Promise<CrudResult> {
+  try {
+    const { data: existing, error: selectErr } = await supabase
+      .from('student_rewards_state')
+      .select('user_id')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (selectErr) {
+      return handleCrudError(selectErr, 'Failed to check reported posts state.');
+    }
+
+    if (existing) {
+      const { error } = await supabase
+        .from('student_rewards_state')
+        .update({ reported_post_ids: reportedPostIds })
+        .eq('user_id', userId);
+      if (error) return handleCrudError(error, 'Failed to save reported posts state.');
+      return { ok: true };
+    }
+
+    const { error } = await supabase.from('student_rewards_state').insert({
+      user_id: userId,
+      competition_progress: {},
+      subscription_state: {},
+      reward_claims: [],
+      reported_post_ids: reportedPostIds,
+    });
+    if (error) return handleCrudError(error, 'Failed to initialize reported posts state.');
+    return { ok: true };
+  } catch (err) {
+    return handleCrudError(err, 'Network error saving reported posts state.');
+  }
+}
+
 // --- Support Submissions CRUD ---
 
 export async function loadSupportSubmissions(

@@ -28,13 +28,72 @@ const MONTHLY_ACTION_LIMITS: Record<AiPlannerActionType, number> = {
   smart_replan: 3,
 };
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-};
+function getAllowedEdgeOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const raw = [
+    Deno.env.get('APP_URL') ?? '',
+    Deno.env.get('ALLOWED_ORIGINS') ?? '',
+  ]
+    .join(',')
+    .split(',');
 
-function jsonResponse(status: number, body: Record<string, unknown>) {
+  for (const entry of raw) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        allowed.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed origin values
+    }
+  }
+  return allowed;
+}
+
+function resolveCorsHeaders(req: Request): { headers: Record<string, string>; forbidden: boolean } {
+  const origin = req.headers.get('Origin')?.trim() ?? '';
+  const baseHeaders: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Vary': 'Origin',
+  };
+
+  if (!origin) {
+    return { headers: baseHeaders, forbidden: false };
+  }
+
+  let normalizedOrigin = '';
+  try {
+    normalizedOrigin = new URL(origin).origin.toLowerCase();
+  } catch {
+    return { headers: baseHeaders, forbidden: true };
+  }
+
+  const allowlist = getAllowedEdgeOrigins();
+  const isLocalhost =
+    normalizedOrigin === 'http://localhost:3000' ||
+    normalizedOrigin === 'http://127.0.0.1:3000';
+
+  if (allowlist.size === 0 ? !isLocalhost : !allowlist.has(normalizedOrigin) && !isLocalhost) {
+    return { headers: baseHeaders, forbidden: true };
+  }
+
+  return {
+    headers: {
+      ...baseHeaders,
+      'Access-Control-Allow-Origin': origin,
+    },
+    forbidden: false,
+  };
+}
+
+function jsonResponse(
+  status: number,
+  body: Record<string, unknown>,
+  corsHeaders: Record<string, string> = {}
+) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -72,6 +131,10 @@ function buildSystemInstruction(actionType: AiPlannerActionType): string {
 }
 
 Deno.serve(async (req) => {
+  const { headers: corsHeaders, forbidden } = resolveCorsHeaders(req);
+  if (forbidden) {
+    return jsonResponse(403, { ok: false, errorCode: 'CORS_FORBIDDEN', message: 'Origin not allowed.' }, corsHeaders);
+  }
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -87,7 +150,7 @@ Deno.serve(async (req) => {
       ok: false,
       errorCode: 'SERVER_MISCONFIGURED',
       message: 'Supabase Edge Function environment variables are incomplete.',
-    });
+    }, corsHeaders);
   }
 
   const authHeader = req.headers.get('Authorization') ?? '';
@@ -96,7 +159,7 @@ Deno.serve(async (req) => {
       ok: false,
       errorCode: 'UNAUTHORIZED',
       message: 'Sign in with your BreakLoop student account to access cloud AI planning.',
-    });
+    }, corsHeaders);
   }
 
   // Verify student JWT using user-scoped client (never trust client-submitted studentId)
@@ -109,7 +172,7 @@ Deno.serve(async (req) => {
       ok: false,
       errorCode: 'UNAUTHORIZED',
       message: 'Your session has expired. Please sign in again.',
-    });
+    }, corsHeaders);
   }
 
   const userId = userData.user.id;
@@ -177,11 +240,11 @@ Deno.serve(async (req) => {
 
   if (req.method === 'GET' || url.pathname.endsWith('/status')) {
     const usage = await loadUsageSummary(currentMonthKey);
-    return jsonResponse(200, { ok: true, usage });
+    return jsonResponse(200, { ok: true, usage }, corsHeaders);
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse(405, { ok: false, message: 'Method not allowed' });
+    return jsonResponse(405, { ok: false, message: 'Method not allowed' }, corsHeaders);
   }
 
   let body: Record<string, unknown>;
@@ -192,7 +255,7 @@ Deno.serve(async (req) => {
       ok: false,
       errorCode: 'INVALID_INPUT',
       message: 'Malformed JSON body.',
-    });
+    }, corsHeaders);
   }
 
   const actionType = body.actionType as AiPlannerActionType;
@@ -207,7 +270,7 @@ Deno.serve(async (req) => {
       ok: false,
       errorCode: 'INVALID_INPUT',
       message: 'Valid actionType and compactContext object are required.',
-    });
+    }, corsHeaders);
   }
 
   const serializedContext = JSON.stringify(compactContext);
@@ -216,7 +279,7 @@ Deno.serve(async (req) => {
       ok: false,
       errorCode: 'INVALID_INPUT',
       message: 'Context payload exceeds 8 KB compact cap.',
-    });
+    }, corsHeaders);
   }
 
   const usage = await loadUsageSummary(monthKey);
@@ -226,7 +289,7 @@ Deno.serve(async (req) => {
       errorCode: 'GEMINI_NOT_CONFIGURED',
       usage,
       message: 'GEMINI_API_KEY is not configured in Supabase Edge Function secrets.',
-    });
+    }, corsHeaders);
   }
 
   if (usage.estimatedCostInr >= usage.monthlyBudgetInr) {
@@ -235,7 +298,7 @@ Deno.serve(async (req) => {
       errorCode: 'BUDGET_LIMIT_REACHED',
       usage,
       message: `Monthly ₹${usage.monthlyBudgetInr.toFixed(0)} AI budget limit reached.`,
-    });
+    }, corsHeaders);
   }
 
   const isPriorityAction = actionType === 'monthly_plan' || actionType === 'weekly_plan';
@@ -245,7 +308,7 @@ Deno.serve(async (req) => {
       errorCode: 'PRIORITY_RESERVE_BLOCKED',
       usage,
       message: 'Remaining AI budget is reserved for Monthly & Weekly plans.',
-    });
+    }, corsHeaders);
   }
 
   if (usage.countsByAction[actionType] >= MONTHLY_ACTION_LIMITS[actionType]) {
@@ -254,7 +317,7 @@ Deno.serve(async (req) => {
       errorCode: 'QUOTA_LIMIT_REACHED',
       usage,
       message: `Monthly call limit reached for ${actionType.replaceAll('_', ' ')}.`,
-    });
+    }, corsHeaders);
   }
 
   // Call Gemini REST generateContent from Edge Function (API key stays server-side)
@@ -282,7 +345,7 @@ Deno.serve(async (req) => {
       errorCode: geminiRes.status === 429 ? 'RATE_LIMITED' : 'UPSTREAM_ERROR',
       usage,
       message: 'Gemini API request failed from Edge Function. Existing plan was kept unchanged.',
-    });
+    }, corsHeaders);
   }
 
   const geminiJson = (await geminiRes.json()) as {
@@ -304,7 +367,7 @@ Deno.serve(async (req) => {
       errorCode: 'INVALID_AI_RESPONSE',
       usage,
       message: 'Gemini returned invalid JSON.',
-    });
+    }, corsHeaders);
   }
 
   const inputTokens = geminiJson.usageMetadata?.promptTokenCount ?? Math.ceil(serializedContext.length / 4);
@@ -345,5 +408,5 @@ Deno.serve(async (req) => {
     costInr,
     data: parsedData,
     usage: updatedUsage,
-  });
+  }, corsHeaders);
 });

@@ -19,28 +19,6 @@ export interface NeetQuestionItem {
   createdAt?: string;
 }
 
-export interface QuestionImportRow {
-  code?: string;
-  questionText: string;
-  option1: string;
-  option2: string;
-  option3: string;
-  option4: string;
-  correctOption: number | string;
-  correctAnswer?: string;
-  explanation?: string;
-  subject?: NeetSubject;
-  chapter?: string;
-  difficulty?: QuestionDifficulty;
-}
-
-export interface QuestionValidationResult {
-  valid: boolean;
-  rowNumber: number;
-  error?: string;
-  question?: NeetQuestionItem;
-}
-
 export interface QuizAttemptRecord {
   id: string;
   userId: string;

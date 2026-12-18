@@ -49,8 +49,19 @@ export function formatSupabaseError(
   if (isMissingSchemaError(errObj)) {
     return 'Cloud database tables are not created yet. Run the SQL migration in your Supabase SQL Editor.';
   }
-  if (errObj.message) {
-    return errObj.message;
+  const code = (errObj.code ?? '').toUpperCase();
+  const msg = errObj.message ?? '';
+  if (code === '42501' || /row-level security|permission denied/i.test(msg)) {
+    return 'Permission denied by database security rules.';
+  }
+  if (/invalid login credentials|email not confirmed|user already registered|password/i.test(msg)) {
+    return msg;
+  }
+  if (/postgres|pg_|constraint|syntax error|duplicate key/i.test(msg)) {
+    return fallback;
+  }
+  if (msg) {
+    return msg.slice(0, 180);
   }
   return fallback;
 }

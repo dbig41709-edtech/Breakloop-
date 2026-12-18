@@ -672,11 +672,27 @@ export async function fetchRealLeaderboardStandings(
   currentUserId?: string
 ): Promise<LeaderboardStudentRecord[]> {
   try {
-    const { data: profiles, error } = await supabase
-      .from('student_profiles')
-      .select('user_id, nickname, avatar_palette, avatar_pattern, focus_subject, streak_days, completed_sessions, completed_hours_today, completed_mcqs_today, revised_chapter_ids');
+    let profiles: Array<Record<string, unknown>> | null = null;
+    const { data: rpcProfiles, error: rpcError } = await supabase.rpc(
+      'get_leaderboard_standings'
+    );
 
-    if (error || !profiles || profiles.length === 0) {
+    if (!rpcError && Array.isArray(rpcProfiles)) {
+      profiles = rpcProfiles as Array<Record<string, unknown>>;
+    } else if (currentUserId) {
+      // Fallback before SQL migration is applied: query ONLY the current user's own row
+      const { data: ownProfile, error: ownError } = await supabase
+        .from('student_profiles')
+        .select(
+          'user_id, nickname, avatar_palette, avatar_pattern, focus_subject, streak_days, completed_sessions, completed_hours_today, completed_mcqs_today, revised_chapter_ids'
+        )
+        .eq('user_id', currentUserId);
+      if (!ownError && Array.isArray(ownProfile)) {
+        profiles = ownProfile as Array<Record<string, unknown>>;
+      }
+    }
+
+    if (!profiles || profiles.length === 0) {
       return [];
     }
 
@@ -701,7 +717,10 @@ export async function fetchRealLeaderboardStandings(
 
       return {
         id: String(p.user_id),
-        anonHandle: p.nickname || `Student_${String(p.user_id).slice(0, 5)}`,
+        anonHandle:
+          typeof p.nickname === 'string' && p.nickname.trim().length > 0
+            ? p.nickname
+            : `Student_${String(p.user_id).slice(0, 5)}`,
         avatarPalette: Number(p.avatar_palette ?? 1),
         avatarPattern: Number(p.avatar_pattern ?? 0),
         isCurrentUser: isCurrent,

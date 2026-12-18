@@ -102,9 +102,9 @@ import {
   loadStudyNotes,
   loadUserCommunityPosts,
   syncProfileAndPreferencesToCloud,
+  syncReportedPostsState,
   updateCommunityPostRecord,
   updateStudyNote,
-  upsertRewardsState,
 } from './services/supabaseSync';
 import {
   fetchUserStudyMetrics,
@@ -141,6 +141,11 @@ import {
   hasDuplicateRefundKey,
   hasDuplicateRewardClaim,
 } from './utils/leaderboardEligibility';
+import {
+  safeParseStoredArray,
+  safeParseStoredObject,
+  sanitizePlainText,
+} from './utils/sanitize';
 
 const STORAGE_PROFILE_KEY = 'breakloop_student_profile_v1';
 const STORAGE_SETTINGS_KEY = 'breakloop_app_settings_v1';
@@ -192,8 +197,19 @@ export default function App() {
 
   const [profile, setProfile] = useState<StudentProfile>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_PROFILE_KEY);
-      if (saved) return { ...DEFAULT_PROFILE, ...(JSON.parse(saved) as Partial<StudentProfile>) };
+      const parsed = safeParseStoredObject<StudentProfile>(
+        localStorage.getItem(STORAGE_PROFILE_KEY)
+      );
+      if (parsed) {
+        return {
+          ...DEFAULT_PROFILE,
+          ...parsed,
+          name: sanitizePlainText(parsed.name ?? DEFAULT_PROFILE.name, 50) || DEFAULT_PROFILE.name,
+          nickname:
+            sanitizePlainText(parsed.nickname ?? DEFAULT_PROFILE.nickname, 32) ||
+            DEFAULT_PROFILE.nickname,
+        };
+      }
     } catch {
       // Ignore storage errors
     }
@@ -202,8 +218,10 @@ export default function App() {
 
   const [settings, setSettings] = useState<AppSettingsState>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_SETTINGS_KEY);
-      if (saved) return { ...DEFAULT_SETTINGS, ...(JSON.parse(saved) as Partial<AppSettingsState>) };
+      const parsed = safeParseStoredObject<AppSettingsState>(
+        localStorage.getItem(STORAGE_SETTINGS_KEY)
+      );
+      if (parsed) return { ...DEFAULT_SETTINGS, ...parsed };
     } catch {
       // Ignore storage errors
     }
@@ -212,8 +230,12 @@ export default function App() {
 
   const [identity, setIdentity] = useState<AnonIdentity>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_IDENTITY_KEY);
-      if (saved) return JSON.parse(saved) as AnonIdentity;
+      const parsed = safeParseStoredObject<AnonIdentity>(
+        localStorage.getItem(STORAGE_IDENTITY_KEY)
+      );
+      if (parsed && typeof parsed.handle === 'string') {
+        return parsed as AnonIdentity;
+      }
     } catch {
       // Ignore storage errors
     }
@@ -222,11 +244,10 @@ export default function App() {
 
   const [posts, setPosts] = useState<CommunityPost[]>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_POSTS_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as CommunityPost[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
+      const parsed = safeParseStoredArray<CommunityPost>(
+        localStorage.getItem(STORAGE_POSTS_KEY)
+      );
+      if (parsed && parsed.length > 0) return parsed;
     } catch {
       // Ignore storage errors
     }
@@ -235,8 +256,10 @@ export default function App() {
 
   const [reportedIds, setReportedIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_REPORTED_KEY);
-      if (saved) return JSON.parse(saved) as string[];
+      const parsed = safeParseStoredArray<string>(
+        localStorage.getItem(STORAGE_REPORTED_KEY)
+      );
+      if (parsed) return parsed.filter((id) => typeof id === 'string');
     } catch {
       // Ignore storage errors
     }
@@ -249,8 +272,10 @@ export default function App() {
 
   const [flashcardProgress, setFlashcardProgress] = useState<FlashcardProgressMap>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_FLASHCARDS_KEY);
-      if (saved) return JSON.parse(saved) as FlashcardProgressMap;
+      const parsed = safeParseStoredObject<FlashcardProgressMap>(
+        localStorage.getItem(STORAGE_FLASHCARDS_KEY)
+      );
+      if (parsed) return parsed as FlashcardProgressMap;
     } catch {
       // Ignore storage errors
     }
@@ -399,12 +424,7 @@ export default function App() {
           setReportedIds(rewardsRes.data.reportedPostIds);
         }
       } else {
-        await upsertRewardsState(userId, {
-          competitionProgress: EMPTY_COMPETITION_PROGRESS,
-          subscriptionState: EMPTY_SUBSCRIPTION_STATE,
-          rewardClaims: EMPTY_REWARD_CLAIMS,
-          reportedPostIds: reportedIds,
-        });
+        await syncReportedPostsState(userId, reportedIds);
       }
     }
 
@@ -522,12 +542,7 @@ export default function App() {
         isDark,
         flashcardProgress
       ),
-      upsertRewardsState(authUser.id, {
-        competitionProgress,
-        subscriptionState,
-        rewardClaims,
-        reportedPostIds: reportedIds,
-      }),
+      syncReportedPostsState(authUser.id, reportedIds),
       ...posts
         .filter((p) => p.isCurrentUser)
         .map((p) => createCommunityPostRecord(authUser.id, p)),
@@ -714,19 +729,9 @@ export default function App() {
     setFlashcardProgress((prev) => ({ ...prev, [cardId]: status }));
   };
 
-  const syncRewardsSnapshot = (patch: {
-    competitionProgress?: CompetitionProgressState;
-    subscriptionState?: StudentSubscriptionState;
-    rewardClaims?: RewardClaimRecord[];
-    reportedPostIds?: string[];
-  }) => {
+  const syncReportedSnapshot = (nextReportedIds: string[]) => {
     if (!authUser?.id) return;
-    void upsertRewardsState(authUser.id, {
-      competitionProgress: patch.competitionProgress ?? competitionProgress,
-      subscriptionState: patch.subscriptionState ?? subscriptionState,
-      rewardClaims: patch.rewardClaims ?? rewardClaims,
-      reportedPostIds: patch.reportedPostIds ?? reportedIds,
-    }).then((res) => {
+    void syncReportedPostsState(authUser.id, nextReportedIds).then((res) => {
       if (!res.ok && !res.schemaPending && res.error) {
         setCloudSyncStatus('error');
         setCloudSyncNote(res.error);
@@ -1204,14 +1209,14 @@ export default function App() {
       : [...reportedIds, postId];
     setReportedIds(nextReported);
     setLastReportedNotice(postId);
-    syncRewardsSnapshot({ reportedPostIds: nextReported });
+    syncReportedSnapshot(nextReported);
   };
 
   const handleUndoReport = (postId: string) => {
     const nextReported = reportedIds.filter((id) => id !== postId);
     setReportedIds(nextReported);
     setLastReportedNotice(null);
-    syncRewardsSnapshot({ reportedPostIds: nextReported });
+    syncReportedSnapshot(nextReported);
   };
 
   const activeRootTab: MainTab =

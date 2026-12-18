@@ -27,6 +27,7 @@ import type {
 } from '../../types/planner';
 import type { StoredAttachment } from '../../types/storage';
 import { computeGoalProgress } from '../../utils/plannerEngine';
+import { sanitizePlainText } from '../../utils/sanitize';
 import { PrivateAttachmentList } from '../PrivateAttachmentPreview';
 
 interface GoalsViewProps {
@@ -238,13 +239,14 @@ export function PlannerBacklogView({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || uploading || saving) return;
+    const cleanTitle = sanitizePlainText(title, 100);
+    if (!cleanTitle || uploading || saving) return;
 
     setSaving(true);
     setAttachmentError(null);
     const err = await onAddBacklog({
       id: draftBacklogIdRef.current,
-      title: title.trim().slice(0, 100),
+      title: cleanTitle,
       subject,
       kind,
       priority,

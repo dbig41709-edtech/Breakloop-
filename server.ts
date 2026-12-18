@@ -19,6 +19,12 @@ import {
   getUsageSummaryFromSupabase,
   runAiPlannerAction,
 } from './server/aiPlannerEngine.ts';
+import {
+  createApiCorsMiddleware,
+  createRateLimiter,
+  createSecurityHeadersMiddleware,
+  sanitizeServerText,
+} from './server/securityMiddleware.ts';
 import { verifySupabaseAuthHeader } from './server/supabaseServer.ts';
 
 const ALLOWED_ACTIONS = new Set<AiPlannerActionType>([
@@ -39,10 +45,40 @@ function defaultMonthKey(): string {
 }
 
 async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use(createSecurityHeadersMiddleware(isProd));
+  app.use('/api', createApiCorsMiddleware(isProd));
+  app.use('/api/admin/questions/import', express.json({ limit: '160kb' }));
   app.use(express.json({ limit: '32kb' }));
 
-  app.get('/api/planner/status', async (req, res) => {
+  const statusLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 60,
+    keyPrefix: 'planner-status',
+  });
+  const aiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 12,
+    keyPrefix: 'planner-ai',
+    message: 'Too many AI planner requests. Please wait a minute before trying again.',
+  });
+  const rewardsLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 20,
+    keyPrefix: 'rewards',
+  });
+  const adminLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 10,
+    keyPrefix: 'admin-import',
+    message: 'Admin rate limit reached. Please wait a minute.',
+  });
+
+  app.get('/api/planner/status', statusLimiter, async (req, res) => {
     const auth = await verifySupabaseAuthHeader(req.headers.authorization);
     if (!auth.ok || !auth.userId || !auth.userClient) {
       res.status(auth.status ?? 401).json({
@@ -62,7 +98,7 @@ async function startServer() {
       res.status(503).json({
         ok: false,
         errorCode: 'DATABASE_ERROR',
-        message: result.error ?? 'Failed to load AI usage records from Supabase.',
+        message: 'Failed to load AI usage records from database.',
         usage: result.usage,
       });
       return;
@@ -74,7 +110,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/planner/ai', async (req, res) => {
+  app.post('/api/planner/ai', aiLimiter, async (req, res) => {
     const auth = await verifySupabaseAuthHeader(req.headers.authorization);
     if (!auth.ok || !auth.userId || !auth.userClient) {
       res.status(auth.status ?? 401).json({
@@ -86,7 +122,7 @@ async function startServer() {
     }
 
     const body = req.body as Record<string, unknown> | null;
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       res.status(400).json({
         ok: false,
         errorCode: 'INVALID_INPUT',
@@ -152,7 +188,7 @@ async function startServer() {
     res.status(result.status).json(result);
   });
 
-  app.post('/api/rewards/claim', async (req, res) => {
+  app.post('/api/rewards/claim', rewardsLimiter, async (req, res) => {
     const auth = await verifySupabaseAuthHeader(req.headers.authorization);
     if (!auth.ok || !auth.userId || !auth.userClient) {
       res.status(auth.status ?? 401).json({
@@ -162,22 +198,30 @@ async function startServer() {
       return;
     }
 
+    if (!auth.adminClient) {
+      res.status(503).json({
+        ok: false,
+        message: 'Server rewards verification is not configured.',
+      });
+      return;
+    }
+
     const body = req.body as Record<string, unknown> | null;
-    const rewardKey = typeof body?.rewardKey === 'string' ? body.rewardKey.trim() : '';
-    if (!rewardKey || rewardKey.length > 100) {
+    const rewardKey = sanitizeServerText(body?.rewardKey, 100);
+    if (!rewardKey || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(rewardKey)) {
       res.status(400).json({ ok: false, message: 'Valid rewardKey is required.' });
       return;
     }
 
-    const client = auth.adminClient ?? auth.userClient;
-    const { data: row, error } = await client
+    const { data: row, error } = await auth.adminClient
       .from('student_rewards_state')
       .select('reward_claims')
       .eq('user_id', auth.userId)
       .maybeSingle();
 
     if (error) {
-      res.status(503).json({ ok: false, message: error.message });
+      console.error('[rewards/claim] lookup error:', error.code ?? 'unknown');
+      res.status(503).json({ ok: false, message: 'Unable to verify reward status.' });
       return;
     }
 
@@ -198,20 +242,21 @@ async function startServer() {
       c.rewardKey === rewardKey ? { ...c, status: 'Claimed' as const } : c
     );
 
-    const { error: updateErr } = await client
+    const { error: updateErr } = await auth.adminClient
       .from('student_rewards_state')
       .update({ reward_claims: nextClaims })
       .eq('user_id', auth.userId);
 
     if (updateErr) {
-      res.status(503).json({ ok: false, message: updateErr.message });
+      console.error('[rewards/claim] update error:', updateErr.code ?? 'unknown');
+      res.status(503).json({ ok: false, message: 'Unable to record reward claim.' });
       return;
     }
 
     res.json({ ok: true, rewardClaims: nextClaims });
   });
 
-  app.post('/api/rewards/refund', async (req, res) => {
+  app.post('/api/rewards/refund', rewardsLimiter, async (req, res) => {
     const auth = await verifySupabaseAuthHeader(req.headers.authorization);
     if (!auth.ok || !auth.userId || !auth.userClient) {
       res.status(auth.status ?? 401).json({
@@ -221,22 +266,30 @@ async function startServer() {
       return;
     }
 
+    if (!auth.adminClient) {
+      res.status(503).json({
+        ok: false,
+        message: 'Server refund verification is not configured.',
+      });
+      return;
+    }
+
     const body = req.body as Record<string, unknown> | null;
-    const refundKey = typeof body?.refundKey === 'string' ? body.refundKey.trim() : '';
-    if (!refundKey || refundKey.length > 100) {
+    const refundKey = sanitizeServerText(body?.refundKey, 100);
+    if (!refundKey || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(refundKey)) {
       res.status(400).json({ ok: false, message: 'Valid refundKey is required.' });
       return;
     }
 
-    const client = auth.adminClient ?? auth.userClient;
-    const { data: row, error } = await client
+    const { data: row, error } = await auth.adminClient
       .from('student_rewards_state')
       .select('competition_progress, subscription_state')
       .eq('user_id', auth.userId)
       .maybeSingle();
 
     if (error) {
-      res.status(503).json({ ok: false, message: error.message });
+      console.error('[rewards/refund] lookup error:', error.code ?? 'unknown');
+      res.status(503).json({ ok: false, message: 'Unable to verify subscription state.' });
       return;
     }
 
@@ -271,13 +324,14 @@ async function startServer() {
       processedRefundKeys: [...sub.processedRefundKeys, refundKey],
     };
 
-    const { error: updateErr } = await client
+    const { error: updateErr } = await auth.adminClient
       .from('student_rewards_state')
       .update({ subscription_state: nextSub })
       .eq('user_id', auth.userId);
 
     if (updateErr) {
-      res.status(503).json({ ok: false, message: updateErr.message });
+      console.error('[rewards/refund] update error:', updateErr.code ?? 'unknown');
+      res.status(503).json({ ok: false, message: 'Unable to schedule refund.' });
       return;
     }
 
@@ -286,7 +340,7 @@ async function startServer() {
 
   // Admin-only server workflow for importing/updating shared NEET questions.
   // Students receive 401/403 and are also blocked at the Supabase RLS layer.
-  app.post('/api/admin/questions/import', async (req, res) => {
+  app.post('/api/admin/questions/import', adminLimiter, async (req, res) => {
     const auth = await verifySupabaseAuthHeader(req.headers.authorization);
     if (!auth.ok || !auth.userId) {
       res.status(auth.status ?? 401).json({
@@ -306,10 +360,12 @@ async function startServer() {
     const configuredSecret = (process.env.ADMIN_IMPORT_SECRET ?? '').trim();
     const providedSecretHeader = req.headers['x-admin-secret'];
     const providedSecret = typeof providedSecretHeader === 'string' ? providedSecretHeader.trim() : '';
+    const configuredBuf = Buffer.from(configuredSecret, 'utf8');
+    const providedBuf = Buffer.from(providedSecret, 'utf8');
     const hasValidSecret =
-      configuredSecret.length > 0 &&
-      providedSecret.length === configuredSecret.length &&
-      timingSafeEqual(Buffer.from(providedSecret), Buffer.from(configuredSecret));
+      configuredBuf.byteLength > 0 &&
+      providedBuf.byteLength === configuredBuf.byteLength &&
+      timingSafeEqual(providedBuf, configuredBuf);
 
     if (!hasAdminRole && !isAllowlistedAdmin && !hasValidSecret) {
       res.status(403).json({
@@ -322,7 +378,7 @@ async function startServer() {
     if (!auth.adminClient) {
       res.status(503).json({
         ok: false,
-        message: 'Server SUPABASE_SERVICE_ROLE_KEY is required for admin question management.',
+        message: 'Admin question management is not configured on this server.',
       });
       return;
     }
@@ -343,17 +399,20 @@ async function startServer() {
 
     for (let i = 0; i < rawQuestions.length; i += 1) {
       const q = rawQuestions[i] as Record<string, unknown>;
-      const questionText = typeof q?.questionText === 'string' ? q.questionText.trim() : '';
-      const subject = typeof q?.subject === 'string' ? q.subject.trim() : '';
-      const chapter = typeof q?.chapter === 'string' ? q.chapter.trim() : '';
-      const difficulty = typeof q?.difficulty === 'string' ? q.difficulty.trim() : 'Medium';
+      const questionText = sanitizeServerText(q?.questionText, 2000, true);
+      const subject = sanitizeServerText(q?.subject, 32);
+      const chapter = sanitizeServerText(q?.chapter, 120);
+      const difficulty = sanitizeServerText(q?.difficulty ?? 'Medium', 16) || 'Medium';
       const options = Array.isArray(q?.options)
-        ? q.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+        ? q.options
+            .map((o) => sanitizeServerText(o, 500))
+            .filter((o) => o.length > 0)
         : [];
       const correctOption = Number(q?.correctOption);
-      const correctAnswer = typeof q?.correctAnswer === 'string' ? q.correctAnswer.trim() : '';
-      const explanation = typeof q?.explanation === 'string' ? q.explanation.trim() : '';
-      const code = typeof q?.code === 'string' && q.code.trim() ? q.code.trim() : null;
+      const correctAnswer = sanitizeServerText(q?.correctAnswer, 500);
+      const explanation = sanitizeServerText(q?.explanation, 2500, true);
+      const cleanCode = sanitizeServerText(q?.code, 64);
+      const code = cleanCode.length > 0 ? cleanCode : null;
 
       if (
         !questionText ||
@@ -391,14 +450,34 @@ async function startServer() {
       .upsert(rows, { onConflict: 'code', ignoreDuplicates: false });
 
     if (error) {
-      res.status(503).json({ ok: false, message: error.message });
+      console.error('[admin/questions/import] upsert error:', error.code ?? 'unknown');
+      res.status(503).json({ ok: false, message: 'Failed to import questions.' });
       return;
     }
 
     res.json({ ok: true, importedCount: rows.length });
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'Invalid JSON request body.',
+      });
+      return;
+    }
+    if (err && typeof err === 'object' && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({
+        ok: false,
+        errorCode: 'PAYLOAD_TOO_LARGE',
+        message: 'Request payload exceeds size limit.',
+      });
+      return;
+    }
+    next(err);
+  });
+
   const distDir = path.resolve(process.cwd(), 'dist');
 
   if (!isProd) {
@@ -409,7 +488,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'ignore' }));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
@@ -422,6 +501,6 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start server:', err instanceof Error ? err.message : 'Unknown error');
   process.exit(1);
 });
